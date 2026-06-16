@@ -3,138 +3,252 @@ import mediapipe as mp
 import pyautogui
 import random
 import os
+import time
+import math
 import util
 from pynput.mouse import Button, Controller
-mouse = Controller()
 
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
+
+mouse = Controller()
 
 screen_width, screen_height = pyautogui.size()
 
-mpHands = mp.solutions.hands
-hands = mpHands.Hands(
-    static_image_mode=False,
-    model_complexity=1,
-    min_detection_confidence=0.7,
-    min_tracking_confidence=0.7,
-    max_num_hands=1
+
+# MediaPipe Model
+
+MODEL_PATH = "hand_landmarker.task"
+
+BaseOptions = python.BaseOptions
+HandLandmarker = vision.HandLandmarker
+HandLandmarkerOptions = vision.HandLandmarkerOptions
+VisionRunningMode = vision.RunningMode
+
+options = HandLandmarkerOptions(
+    base_options=BaseOptions(model_asset_path=MODEL_PATH),
+    running_mode=VisionRunningMode.VIDEO,
+    num_hands=1,
+    min_hand_detection_confidence=0.7
 )
 
-
-def find_finger_tip(processed):
-    if processed.multi_hand_landmarks:
-        hand_landmarks = processed.multi_hand_landmarks[0]  # Assuming only one hand is detected
-        index_finger_tip = hand_landmarks.landmark[mpHands.HandLandmark.INDEX_FINGER_TIP]
-        return index_finger_tip
-    return None, None
+hands = HandLandmarker.create_from_options(options)
 
 
-def move_mouse(index_finger_tip):
-    if index_finger_tip is not None:
-        x = int(index_finger_tip.x * screen_width)
-        y = int(index_finger_tip.y / 2 * screen_height)
-        pyautogui.moveTo(x, y)
+# Variables
+
+smooth_x, smooth_y = 0, 0
+alpha = 0.25
+
+prev_scroll_y = None
 
 
-def is_left_click(landmark_list, thumb_index_dist):
-    return (
-            util.get_angle(landmark_list[5], landmark_list[6], landmark_list[8]) < 50 and
-            util.get_angle(landmark_list[9], landmark_list[10], landmark_list[12]) > 90 and
-            thumb_index_dist > 50
-    )
+# Helpers
+
+def get_tip(result):
+    if result.hand_landmarks:
+        return result.hand_landmarks[0][8]
+    return None
 
 
-def is_right_click(landmark_list, thumb_index_dist):
-    return (
-            util.get_angle(landmark_list[9], landmark_list[10], landmark_list[12]) < 50 and
-            util.get_angle(landmark_list[5], landmark_list[6], landmark_list[8]) > 90  and
-            thumb_index_dist > 50
-    )
+def dist(a, b):
+    return math.hypot(a.x - b.x, a.y - b.y)
 
 
-def is_double_click(landmark_list, thumb_index_dist):
-    return (
-            util.get_angle(landmark_list[5], landmark_list[6], landmark_list[8]) < 50 and
-            util.get_angle(landmark_list[9], landmark_list[10], landmark_list[12]) < 50 and
-            thumb_index_dist > 50
-    )
+def move_mouse_smooth(tip):
+    global smooth_x, smooth_y
+
+    if tip is None:
+        return
+
+    x = tip.x * screen_width
+    y = tip.y * screen_height
+
+    smooth_x = smooth_x + (x - smooth_x) * alpha
+    smooth_y = smooth_y + (y - smooth_y) * alpha
+
+    pyautogui.moveTo(smooth_x, smooth_y)
 
 
-def is_screenshot(landmark_list, thumb_index_dist):
-    return (
-            util.get_angle(landmark_list[5], landmark_list[6], landmark_list[8]) < 50 and
-            util.get_angle(landmark_list[9], landmark_list[10], landmark_list[12]) < 50 and
-            thumb_index_dist < 50
-    )
+# Scroll mode
+
+def scroll_gesture(lm, frame):
+    global prev_scroll_y
+
+    fingers_distance = dist(lm[8], lm[12])
+
+    index_open = util.get_angle(lm[5], lm[6], lm[8]) > 160
+    middle_open = util.get_angle(lm[9], lm[10], lm[12]) > 160
+
+    if fingers_distance < 0.05 and index_open and middle_open:
+
+        cv2.putText(
+            frame,
+            "SCROLL MODE",
+            (50, 100),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            1,
+            (255, 255, 0),
+            2
+        )
+
+        y = (lm[8].y + lm[12].y) / 2
+
+        if prev_scroll_y is not None:
+            diff = y - prev_scroll_y
+
+            if abs(diff) > 0.003:
+                pyautogui.scroll(int(-diff * 2000))
+
+        prev_scroll_y = y
+
+    else:
+        prev_scroll_y = None
 
 
-def detect_gesture(frame, landmark_list, processed):
-    if len(landmark_list) >= 21:
+# Draw hand landmarks and connections
 
-        index_finger_tip = find_finger_tip(processed)
-        thumb_index_dist = util.get_distance([landmark_list[4], landmark_list[5]])
+def draw_hand(frame, lm):
+    h, w, _ = frame.shape
 
-        if util.get_distance([landmark_list[4], landmark_list[5]]) < 50  and util.get_angle(landmark_list[5], landmark_list[6], landmark_list[8]) > 90:
-            move_mouse(index_finger_tip)
-        elif is_left_click(landmark_list,  thumb_index_dist):
-            mouse.press(Button.left)
-            mouse.release(Button.left)
-            cv2.putText(frame, "Left Click", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
-        elif is_right_click(landmark_list, thumb_index_dist):
-            mouse.press(Button.right)
-            mouse.release(Button.right)
-            cv2.putText(frame, "Right Click", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
-        elif is_double_click(landmark_list, thumb_index_dist):
-            pyautogui.doubleClick()
-            cv2.putText(frame, "Double Click", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 0), 2)
-        elif is_screenshot(landmark_list, thumb_index_dist):
-            os.makedirs("screenshots", exist_ok=True)
-            im1 = pyautogui.screenshot()
-            label = random.randint(1, 1000)
-            im1.save(f"screenshots/my_screenshot_{label}.png")
+    connections = [
+        (0, 1), (1, 2), (2, 3), (3, 4),
+        (0, 5), (5, 6), (6, 7), (7, 8),
+        (5, 9), (9, 10), (10, 11), (11, 12),
+        (9, 13), (13, 14), (14, 15), (15, 16),
+        (13, 17), (17, 18), (18, 19), (19, 20),
+        (0, 17)
+    ]
+
+    for start, end in connections:
+        x1 = int(lm[start].x * w)
+        y1 = int(lm[start].y * h)
+
+        x2 = int(lm[end].x * w)
+        y2 = int(lm[end].y * h)
+
+        cv2.line(frame, (x1, y1), (x2, y2), (255, 0, 0), 2)
+
+    for p in lm:
+        x = int(p.x * w)
+        y = int(p.y * h)
+
+        cv2.circle(frame, (x, y), 5, (0, 255, 0), -1)
+
+
+# Gesture detection
+
+def detect(frame, lm, result):
+
+    if len(lm) < 21:
+        return
+
+    draw_hand(frame, lm)
+
+    thumb_index_dist = dist(lm[4], lm[8])
+    index_tip = get_tip(result)
+
+    # IDLE MODE (hand open)
+
+    if util.get_angle(lm[4], lm[8], lm[12]) > 160:
+        cv2.putText(
+            frame,
+            "IDLE",
+            (50, 50),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            1,
+            (0, 0, 0),
+            2
+        )
+        return
+
+    # MOVE MOUSE
+
+    if thumb_index_dist < 0.08:
+        move_mouse_smooth(index_tip)
+
+    # CLICK GESTURES
+
+    elif thumb_index_dist > 0.15:
+
+        # LEFT CLICK
+        if util.get_angle(lm[5], lm[6], lm[8]) < 50:
+            mouse.click(Button.left, 1)
+
             cv2.putText(
                 frame,
-                "Screenshot Taken",
+                "LEFT CLICK",
                 (50, 50),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 1,
-                (255, 255, 0),
+                (0, 255, 0),
                 2
             )
 
+        # RIGHT CLICK
+        elif util.get_angle(lm[9], lm[10], lm[12]) < 50:
+            mouse.click(Button.right, 1)
+
+            cv2.putText(
+                frame,
+                "RIGHT CLICK",
+                (50, 50),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                1,
+                (0, 0, 255),
+                2
+            )
+
+        # DOUBLE CLICK
+        elif thumb_index_dist < 0.05:
+            pyautogui.doubleClick()
+
+    # SCROLL
+
+    scroll_gesture(lm, frame)
+
+
+# MAIN LOOP
 
 def main():
-    draw = mp.solutions.drawing_utils
+
     cap = cv2.VideoCapture(0)
+    timestamp = 0
 
-    try:
-        while cap.isOpened():
-            ret, frame = cap.read()
-            if not ret:
-                break
-            frame = cv2.flip(frame, 1)
-            frameRGB = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            processed = hands.process(frameRGB)
+    while cap.isOpened():
+        ret, frame = cap.read()
 
-            landmark_list = []
-            if processed.multi_hand_landmarks:
-                hand_landmarks = processed.multi_hand_landmarks[0]  # Assuming only one hand is detected
-                draw.draw_landmarks(frame, hand_landmarks, mpHands.HAND_CONNECTIONS)
-                for lm in hand_landmarks.landmark:
-                    landmark_list.append((lm.x, lm.y))
+        if not ret:
+            break
 
-            detect_gesture(frame, landmark_list, processed)
+        timestamp += 1
 
-            cv2.imshow('Frame', frame)
-            if cv2.waitKey(1) & 0xFF == ord('q'):
-                break
-    finally:
-        cap.release()
-        cv2.destroyAllWindows()
+        frame = cv2.flip(frame, 1)
+
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+        mp_image = mp.Image(
+            image_format=mp.ImageFormat.SRGB,
+            data=rgb
+        )
+
+        result = hands.detect_for_video(mp_image, timestamp)
+
+        lm_list = []
+
+        if result.hand_landmarks:
+            lm_list = result.hand_landmarks[0]
+
+        detect(frame, lm_list, result)
+
+        cv2.imshow("AI Hand Control", frame)
+
+        if cv2.waitKey(1) & 0xFF == ord("q"):
+            break
+
+    cap.release()
+    cv2.destroyAllWindows()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
-
-
-
-
