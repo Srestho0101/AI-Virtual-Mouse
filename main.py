@@ -55,15 +55,28 @@ def dist(a, b):
     return math.hypot(a.x - b.x, a.y - b.y)
 
 
+# Add this near your other globals
+SENSITIVITY = 1.5   # Adjust to your liking (1.0 = normal, 1.5 = more responsive)
+
 def move_mouse_smooth(tip):
     global smooth_x, smooth_y
 
     if tip is None:
         return
 
-    x = tip.x * screen_width
-    y = tip.y * screen_height
+    # Scale relative to screen center (0.5, 0.5)
+    scaled_x = (tip.x - 0.5) * SENSITIVITY + 0.5
+    scaled_y = (tip.y - 0.5) * SENSITIVITY + 0.5
 
+    # Clamp to valid range (avoid going off-screen)
+    scaled_x = max(0.0, min(1.0, scaled_x))
+    scaled_y = max(0.0, min(1.0, scaled_y))
+
+    # Convert to screen pixel coordinates
+    x = scaled_x * screen_width
+    y = scaled_y * screen_height
+
+    # Apply exponential smoothing
     smooth_x = smooth_x + (x - smooth_x) * alpha
     smooth_y = smooth_y + (y - smooth_y) * alpha
 
@@ -139,6 +152,46 @@ def draw_hand(frame, lm):
 # Gesture detection
 
 def detect(frame, lm, result):
+    if len(lm) < 21:
+        return
+
+    draw_hand(frame, lm)
+
+    # --- IDLE: hand fully open ---
+    if util.get_angle(lm[4], lm[8], lm[12]) > 160:
+        cv2.putText(frame, "IDLE", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 0), 2)
+        return
+
+    # --- CLICK GESTURES (check finger curls first) ---
+    index_curled = util.get_angle(lm[5], lm[6], lm[8]) < 50
+    middle_curled = util.get_angle(lm[9], lm[10], lm[12]) < 50
+
+    # LEFT CLICK (only index curled)
+    if index_curled and not middle_curled:
+        mouse.click(Button.left, 1)
+        cv2.putText(frame, "LEFT CLICK", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+        return
+
+    # RIGHT CLICK (only middle curled)
+    if middle_curled and not index_curled:
+        mouse.click(Button.right, 1)
+        cv2.putText(frame, "RIGHT CLICK", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
+        return
+
+    # DOUBLE CLICK (both curled – quick double‑tap)
+    if index_curled and middle_curled:
+        pyautogui.doubleClick()
+        cv2.putText(frame, "DOUBLE CLICK", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 0, 255), 2)
+        return
+
+    # --- MOVE MOUSE (pinch thumb + index, both straight) ---
+    thumb_index_dist = dist(lm[4], lm[8])
+    if thumb_index_dist < 0.08:
+        move_mouse_smooth(lm[8])   # pass the tip landmark
+        cv2.putText(frame, "MOVING", (50, 80), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 0), 2)
+
+    # --- SCROLL (handled separately; keep your existing call) ---
+    scroll_gesture(lm, frame)
 
     if len(lm) < 21:
         return
