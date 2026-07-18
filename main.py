@@ -54,8 +54,6 @@ def get_tip(result):
 def dist(a, b):
     return math.hypot(a.x - b.x, a.y - b.y)
 
-
-# Add this near your other globals
 SENSITIVITY = 1.5   # Adjust to your liking (1.0 = normal, 1.5 = more responsive)
 
 def move_mouse_smooth(tip):
@@ -301,7 +299,6 @@ def main():
 
     cap.release()
     cv2.destroyAllWindows()
-
 
 if __name__ == "__main__":
     main()
